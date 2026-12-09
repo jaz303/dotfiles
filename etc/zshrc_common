@@ -165,17 +165,65 @@ alias boom="git push origin master --tags && npm publish"
 # Useful functions                                                             #
 ################################################################################
 
-# Usage: portscan $PORT [$HOST]
-# Find open ports. $HOST can be be a network spec e.g. 192.168.0.0/24
-# If omitted, $HOST defaults to the DHCP range for my home network
-function portscan() {
-    if [[ ! -n "$2" ]]
-    then
-        host="172.20.20.0/24"
-    else
-        host=$2
+# Usage: portscan PORTS [TARGET [NMAP_OPTION...]]
+#   PORTS   22 | 22,80,443 | 8000-8100 | 1-1024,8080 | - (all ports)
+#   TARGET  host, IP or network spec, e.g. 192.168.0.0/24
+#           Default: $PORTSCAN_DEFAULT_TARGET, else my home DHCP range.
+#           Pass "" to use the default while adding nmap options.
+#   Any further arguments go straight to nmap, e.g. portscan 22 "" -Pn
+portscan() {
+    local usage='Usage: portscan PORTS [TARGET [NMAP_OPTION...]]'
+    local ports target rest part lo hi
+
+    if [[ $1 == -h || $1 == --help ]]; then
+        echo "$usage"
+        return 0
     fi
-    nmap -p $1 --open -sV $host
+    if (( $# < 1 )) || [[ -z $1 ]]; then
+        echo "portscan: missing port spec" >&2
+        echo "$usage" >&2
+        return 2
+    fi
+    if ! command -v nmap >/dev/null 2>&1; then
+        echo "portscan: nmap not found in PATH" >&2
+        return 127
+    fi
+
+    ports=$1
+    target=${2:-${PORTSCAN_DEFAULT_TARGET:-172.20.20.0/24}}
+    shift $(( $# < 2 ? $# : 2 ))
+
+    case $target in
+        -*) echo "portscan: target '$target' looks like an option" \
+                 "(nmap options go after the target)" >&2
+            return 2 ;;
+    esac
+
+    # Validate each comma-separated part: N, N-M, N-, -M
+    if [[ $ports != - ]]; then
+        rest=$ports
+        while :; do
+            part=${rest%%,*}
+            case $part in
+                '') lo=x; hi=x ;;                       # empty part -> invalid
+                *-*) lo=${part%%-*}; hi=${part#*-}
+                     lo=${lo:-1}; hi=${hi:-65535} ;;
+                *)   lo=$part; hi=$part ;;
+            esac
+            case $lo$hi in
+                *[!0-9]*) lo=x ;;
+            esac
+            if [[ $lo == x ]] || (( ${#lo} > 5 || ${#hi} > 5 )) ||
+               (( 10#$hi > 65535 || 10#$lo > 10#$hi )); then
+                echo "portscan: invalid port spec '$ports' (problem with '$part')" >&2
+                return 2
+            fi
+            [[ $rest == *,* ]] || break
+            rest=${rest#*,}
+        done
+    fi
+
+    nmap -p "$ports" --open -sV "$@" "$target"
 }
 
 # Usage: httpserver $PORT
@@ -236,18 +284,19 @@ function rename_pattern {
 # Find all TODOs etc. in current project/dir
 alias tasks='grep --exclude-dir="{.*,node_modules}" -rnEIo "(TODO|FIXME|HACK).*?$" . 2>/dev/null'
 
-function wake_windows {
-    wakeonlan "94:c6:91:1b:33:87"
+# Source environment variables from a file (defaults to .env)
+function sourcex {
+    setopt local_options allexport
+	source "${1:-.env}"
 }
+
+# Set up the current shell for ESP-IDF
+function espify {
+    source $HOME/.espressif/tools/activate_idf_v6.1.sh
+}
+
+export PICO_SDK_PATH=$HOME/dev/sdk/pico/pico-sdk
 
 # Jump to project directories
 p() { cd $HOME/projects/$1; }
 compctl -W $HOME/projects/ -/ p
-
-# Source environment variables from a file
-function sourcex {
-	set -o allexport
-	source "${1:-.env}"
-	set +o allexport
-}
-
